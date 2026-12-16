@@ -46,6 +46,12 @@ using CBSoftwareFrameComplete = util::OptionalCallback<void(uint32 *fb, uint32 w
 struct SoftwareRendererCallbacks {
     /// @brief Software frame complete callback, invoked when a framebuffer is ready to be copied to the frontend.
     CBSoftwareFrameComplete FrameComplete;
+
+    // Synchronous probes for single-threaded rendering. References are valid only during the call.
+    util::OptionalCallback<void(const VDPState &, uint32 address, std::span<const CoordS32>)> Draw;
+    util::OptionalCallback<void(uint32 y, uint32 width, uint32 height)> BeginLine;
+    util::OptionalCallback<void(uint32 layer, uint32 y, std::span<const Color888>, std::span<const uint8>,
+                                std::span<const SpriteData::Special>)> LayerLine;
 };
 
 class SoftwareVDPRenderer : public IVDPRenderer {

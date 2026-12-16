@@ -1,0 +1,8 @@
+add_executable(ymir-qa main.cpp bundle.hpp simulation.cpp video.cpp draws.cpp sha256.cpp)
+target_link_libraries(ymir-qa PRIVATE ymir::ymir-core)
+if (WIN32)
+    target_link_libraries(ymir-qa PRIVATE bcrypt)
+else ()
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    target_link_libraries(ymir-qa PRIVATE OpenSSL::Crypto)
+endif ()

@@ -1442,6 +1442,9 @@ template <bool deinterlace, bool transparentMeshes>
 FORCE_INLINE void SoftwareVDPRenderer::VDP1PlotTexturedQuad(uint32 cmdAddress, VDP1Command::Control control,
                                                             VDP1Command::Size size, CoordS32 coordA, CoordS32 coordB,
                                                             CoordS32 coordC, CoordS32 coordD) {
+    if (!m_threadedVDP1Rendering) {
+        SwCallbacks.Draw(m_state, cmdAddress, std::array{coordA, coordB, coordC, coordD});
+    }
     if (VDP1IsQuadSystemClipped<deinterlace>(coordA, coordB, coordC, coordD)) {
         return;
     }
@@ -1781,6 +1784,9 @@ void SoftwareVDPRenderer::VDP1Cmd_DrawPolygon(uint32 cmdAddress) {
     const CoordS32 coordC{xc, (yc << doubleV) + yAddCD};
     const CoordS32 coordD{xd, (yd << doubleV) + yAddCD};
 
+    if (!m_threadedVDP1Rendering) {
+        SwCallbacks.Draw(m_state, cmdAddress, std::array{coordA, coordB, coordC, coordD});
+    }
     devlog::trace<grp::swvdp1_cmd>("[{:05X}] Draw polygon: {:6d}x{:<6d} {:6d}x{:<6d} {:6d}x{:<6d} {:6d}x{:<6d}, color "
                                    "{:04X}, gouraud table {:05X}, CMDPMOD = {:04X}",
                                    cmdAddress, xa, ya, xb, yb, xc, yc, xd, yd, color, gouraudTable, mode.u16);
@@ -1895,6 +1901,9 @@ void SoftwareVDPRenderer::VDP1Cmd_DrawPolylines(uint32 cmdAddress) {
     const CoordS32 coordC{xc, (yc << doubleV) + yAddCD};
     const CoordS32 coordD{xd, (yd << doubleV) + yAddCD};
 
+    if (!m_threadedVDP1Rendering) {
+        SwCallbacks.Draw(m_state, cmdAddress, std::array{coordA, coordB, coordC, coordD});
+    }
     devlog::trace<grp::swvdp1_cmd>(
         "[{:05X}] Draw polylines: {}x{} - {}x{} - {}x{} - {}x{}, color {:04X}, gouraud table {:05X}, CMDPMOD = {:04X}",
         cmdAddress, xa, ya, xb, yb, xc, yc, xd, yd, color, gouraudTable >> 3u, mode.u16);
@@ -1963,6 +1972,9 @@ void SoftwareVDPRenderer::VDP1Cmd_DrawLine(uint32 cmdAddress) {
     const CoordS32 coordA{xa, ya << doubleV};
     const CoordS32 coordB{xb, yb << doubleV};
 
+    if (!m_threadedVDP1Rendering) {
+        SwCallbacks.Draw(m_state, cmdAddress, std::array{coordA, coordB});
+    }
     devlog::trace<grp::swvdp1_cmd>(
         "[{:05X}] Draw line: {}x{} - {}x{}, color {:04X}, gouraud table {:05X}, CMDPMOD = {:04X}", cmdAddress, xa, ya,
         xb, yb, color, gouraudTable, mode.u16);
@@ -3829,6 +3841,9 @@ FORCE_INLINE void SoftwareVDPRenderer::VDP2ComposeLine(uint32 y, const VDP2Regs 
 
     y = VDP2GetY<deinterlace>(y, regs2) ^ static_cast<uint32>(altField);
 
+    if (!m_threadedVDP2Rendering) {
+        SwCallbacks.BeginLine(y, m_HRes, m_VRes);
+    }
     if (!regs2.TVMD.DISP) {
         uint32 color = 0xFF000000;
         if (regs2.borderColorModeLatch) {
@@ -3860,6 +3875,12 @@ FORCE_INLINE void SoftwareVDPRenderer::VDP2ComposeLine(uint32 y, const VDP2Regs 
         if (AllZeroU8(std::span{output.pixels.priority}.first(m_HRes))) {
             // All priorities are zero
             continue;
+        }
+
+        if (!m_threadedVDP2Rendering) {
+            const auto special = std::span{spriteLayerAttrs.specialType}.first(layer == LYR_Sprite ? m_HRes : 0);
+            SwCallbacks.LayerLine(layer, y, std::span{output.pixels.color}.first(m_HRes),
+                                  std::span{output.pixels.priority}.first(m_HRes), special);
         }
 
         const uint8 layerKey = layer ^ 7u;
