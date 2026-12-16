@@ -40,7 +40,8 @@ static void Write(std::ofstream &file, T value) {
 
 Simulation::Simulation(const Options &options)
     : digests(Output(options.root / "vblank_digests.jsonl"))
-    , pages(Output(options.root / "ram4k_pages.bin")) {
+    , pages(Output(options.root / "ram4k_pages.bin"))
+    , options(options) {
     pages << "PRAM4K01";
     Write(pages, 1u); // version
     Write(pages, 1u); // regions
@@ -65,7 +66,20 @@ void Simulation::EndFrame(const ymir::Saturn &saturn, uint32 frame) {
     auto bank = [&](uint32 base, std::span<const uint8, bankSize> memory) {
         for (uint32 offset = 0; offset < bankSize; offset += pageSize) {
             const uint32 index = (base - low + offset) / pageSize;
-            const auto hash = Digest(memory.data() + offset, pageSize);
+            auto page = memory.subspan(offset, pageSize);
+            std::array<uint8, pageSize> masked;
+            const uint32 address = base + offset;
+            for (auto [first, last] : options.ranges) {
+                if (last < address || first >= address + pageSize)
+                    continue;
+                if (page.data() != masked.data()) {
+                    std::copy(page.begin(), page.end(), masked.begin());
+                    page = masked;
+                }
+                std::fill(masked.begin() + (std::max(first, address) - address),
+                          masked.begin() + (std::min(last, address + pageSize - 1) - address + 1), 0);
+            }
+            const auto hash = Digest(page.data(), pageSize);
             fold ^= std::rotl(hash, index & 63);
             if (frame == 1 || hashes[index] != hash) {
                 dirty.push_back(index);

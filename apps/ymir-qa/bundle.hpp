@@ -19,7 +19,12 @@ using namespace ymir::vdp;
 static_assert(std::endian::native == std::endian::little);
 
 struct Options {
-    fs::path root, bios, disc;
+    fs::path root, bios, disc, snapshot, input, saveMachine, saveNative;
+    uint32 qa_base_vblank = 0;
+    uint64 rtc = 946684800;
+    std::string discHash, ignored = "[]";
+    std::vector<std::pair<uint32, uint32>> ranges;
+    bool tcCall = false;
     uint32 frames = 0, interval = 0, pass = 0;
     bool deltas = false, audio = false, draws = false;
 };
@@ -37,6 +42,7 @@ inline void Save(const fs::path &path, std::string_view data) {
     file.close();
 }
 
+std::array<uint8, 32> Sha256Bytes(std::span<const uint8> bytes);
 std::string Sha256(std::span<const uint8> bytes);
 uint64 Digest(const void *data, size_t bytes);
 
@@ -58,6 +64,7 @@ private:
     std::ofstream digests, pages, deltas, wav, pcm;
     std::vector<uint64> hashes = std::vector<uint64>(pageCount);
     std::vector<sint16> audio;
+    const Options &options;
 };
 
 class Video {

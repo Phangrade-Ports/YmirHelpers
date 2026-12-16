@@ -1,16 +1,19 @@
-#include "bundle.hpp"
+#include "snapshot.hpp"
 
 #include <ymir/media/loader/loader.hpp>
 
 #include <charconv>
+#include <chrono>
 #include <iostream>
 #include <memory>
 
 namespace qa {
 
 constexpr std::string_view usage =
-    "ymir-qa --bios FILE --qa-export DIR --qa-vblanks N [--qa-png-every N]\n"
+    "ymir-qa --bios FILE --qa-export-dir DIR (--qa-vblanks N | --qa-load-snapshot FILE.qasnap --qa-step-frames K)\n"
     "        [--qa-ram-deltas] [--qa-audio] [--qa-draws] [--qa-pass-dump-frame N] DISC.cue|DISC.chd\n"
+    "        [--qa-png-every N] [--qa-input slice.ptrec]\n"
+    "        [--qa-save-snapshot FILE.qasnap] [--qa-save-ymir FILE.qasnap]\n"
     "Use an empty output directory. --qa-max-frames is an alias for --qa-vblanks.\n";
 
 static Options Parse(int argc, char **argv) {
@@ -34,9 +37,17 @@ static Options Parse(int argc, char **argv) {
         };
         if (arg == "--bios") {
             o.bios = value();
-        } else if (arg == "--qa-export") {
+        } else if (arg == "--qa-export" || arg == "--qa-export-dir") {
             o.root = value();
-        } else if (arg == "--qa-vblanks" || arg == "--qa-max-frames") {
+        } else if (arg == "--qa-load-snapshot") {
+            o.snapshot = value();
+        } else if (arg == "--qa-input") {
+            o.input = value();
+        } else if (arg == "--qa-save-snapshot") {
+            o.saveMachine = value();
+        } else if (arg == "--qa-save-ymir") {
+            o.saveNative = value();
+        } else if (arg == "--qa-step-frames" || arg == "--qa-vblanks" || arg == "--qa-max-frames") {
             o.frames = number();
         } else if (arg == "--qa-png-every") {
             o.interval = number();
@@ -59,6 +70,14 @@ static Options Parse(int argc, char **argv) {
     if (!o.frames || o.root.empty() || o.bios.empty() || o.disc.empty() || o.pass > o.frames) {
         throw std::runtime_error(std::string(usage));
     }
+    if (!o.snapshot.empty()) {
+        o.audio = o.deltas = o.draws = true;
+        if (!o.interval)
+            o.interval = 1;
+    }
+    for (const auto &path : {o.saveMachine, o.saveNative})
+        if (!path.empty() && (fs::exists(path) || o.saveMachine == o.saveNative))
+            throw std::runtime_error("Snapshot destinations must be new and distinct");
     return o;
 }
 
@@ -101,7 +120,7 @@ static std::string Load(ymir::Saturn &saturn, const Options &options) {
     saturn.SMPC.GetPeripheralPort1().ConnectControlPad();
     ymir::smpc::PersistentSMPCData settings{};
     settings.STE = true; // Clock initialized, no interactive date prompt.
-    settings.rtc.timestamp = 946684800;
+    settings.rtc.timestamp = options.rtc;
     saturn.SMPC.LoadPersistentData(settings);
     saturn.Reset(true);
     return Sha256(sector);
@@ -133,13 +152,16 @@ static void Metadata(const Options &o, const ymir::Saturn &saturn, const std::st
     if (o.pass)
         exports += R"(,"passes")";
 
+    const auto snapshot = o.snapshot.empty() ? std::string{}
+                                             : fmt::format(R"("snapshot_base_vblank":{},"ignore_ram_ranges":{},)",
+                                                           o.qa_base_vblank, o.ignored);
     const auto meta = fmt::format(R"({{
   "schema":"phangrade.emu_export.v1","complete":true,"dropped_events":0,
   "console":"saturn_sh2","helper_name":"YmirHelpers","ymir_version":"{}",
   "cpu_backend":"interpreter","gpu_backend":"software","bios_xxh128":"{}",
   "media":{{"game_id":{},"title":{},"disc_header_sha256":"{}"}},
-  "determinism":{{"rtc_seed":946684800,"threaded_rendering":false,"guest_clocked_audio":true}},
-  "clocks":{{"vblank_hz":{},"audio_sample_rate_hz":44100}},
+  "determinism":{{"rtc_seed":{},"threaded_rendering":false,"guest_clocked_audio":true}},
+  {}"clocks":{{"vblank_hz":{},"audio_sample_rate_hz":44100}},
   "memory_regions":[{{"region_id":0,"name":"wram","guest_phys_base":"0x{:08x}",
     "size_bytes":{},"page_size_bytes":4096,"page_count":{},"ram_byte_order":"big",
     "unmapped_page_hash":0,"banks":[
@@ -150,7 +172,7 @@ static void Metadata(const Options &o, const ymir::Saturn &saturn, const std::st
 }}
 )",
                                   Ymir_VERSION, ymir::ToString(saturn.GetIPLHash()), JsonString(header.productNumber),
-                                  JsonString(header.gameTitle), headerHash,
+                                  JsonString(header.gameTitle), headerHash, o.rtc, snapshot,
                                   pal ? ymir::sys::kPALFrameRate : ymir::sys::kNTSCFrameRate, Simulation::low,
                                   Simulation::pageCount * Simulation::pageSize, Simulation::pageCount, Simulation::low,
                                   Simulation::bankSize, Simulation::high, Simulation::bankSize, exports, o.frames,
@@ -160,15 +182,26 @@ static void Metadata(const Options &o, const ymir::Saturn &saturn, const std::st
     fs::rename(o.root / "meta.json.tmp", o.root / "meta.json");
 }
 
-static void Run(const Options &options) {
+static void Run(Options options) {
     if (fs::exists(options.root) && !fs::is_empty(options.root)) {
         throw std::runtime_error("Output directory must be empty");
     }
+    const auto start = std::chrono::steady_clock::now();
+    const auto chunks = ReadSnapshot(options);
+    PadSlice pads;
     auto saturn = std::make_unique<ymir::Saturn>();
     const auto hash = Load(*saturn, options);
     auto renderer = saturn->VDP.UseSoftwareRenderer();
     if (!renderer) {
         throw std::runtime_error("Software renderer initialization failed");
+    }
+    if (!options.discHash.empty() && options.discHash != hash)
+        throw std::runtime_error("Snapshot disc header SHA-256 mismatch");
+    pads.Load(*saturn, options, chunks);
+    if (!chunks.empty()) {
+        ApplySnapshot(*saturn, chunks, options);
+        const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
+        fmt::println("Snapshot paused at vblank {}, load {:.2f} ms", options.qa_base_vblank, elapsed.count());
     }
     fs::create_directories(options.root);
     Simulation sim(options);
@@ -177,6 +210,7 @@ static void Run(const Options &options) {
         saturn->SCSP.SetSampleCallback(util::MakeClassMemberOptionalCallback<&Simulation::Sample>(&sim));
     }
     for (uint32 index = 0; index < options.frames; ++index) {
+        pads.Step(index + 1);
         video.BeginFrame(index + 1);
         saturn->RunFrame();
         video.EndFrame();
@@ -184,6 +218,7 @@ static void Run(const Options &options) {
     }
     video.Finish();
     sim.Finish(options.root);
+    SaveSnapshots(*saturn, options, hash);
     Metadata(options, *saturn, hash, video, sim);
     fmt::println("{} vblanks, {} draws, {} stereo samples, {} frames captured", options.frames, video.totalDraws,
                  sim.samples, video.captures.size());
