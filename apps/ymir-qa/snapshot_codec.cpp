@@ -1,6 +1,15 @@
 #include "snapshot.hpp"
 
+// The legacy SDL serializer initializes both bounds in all four cases
+// of a masked two-bit switch. MSVC cannot prove exhaustiveness.
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4701)
+#endif
 #include "../ymir-sdl3/src/serdes/cereal_savestate.hpp"
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 #include <cereal/archives/binary.hpp>
 #include <cereal/archives/portable_binary.hpp>
 
@@ -119,8 +128,8 @@ static void VideoChunk(Archive &ar, VDPSaveState &v, bool timing) {
             const bool hole = vdp2 && (off == 0x0c || off == 0xfe);
             uint16 word = 0;
             auto bytes = reinterpret_cast<uint8 *>(&block) + pos;
-            if (!reading && !hole)
-                std::memcpy(&word, bytes, 2);
+            if constexpr (!reading)
+                if (!hole) std::memcpy(&word, bytes, 2);
             std::array<uint8, 2> be{};
             util::WriteBE<uint16>(be.data(), word);
             ar(be);
@@ -307,6 +316,18 @@ void ApplySnapshot(ymir::Saturn &saturn, const Chunks &chunks, const Options &o)
     } else {
         BootTemplate(saturn, *state);
         Merge(saturn, *state, chunks, o.tcCall);
+        // Portable register dumps can omit the read-only PAL strap. VDP2
+        // uses it to select the vertical resolution table for TVMD.
+        auto &status = state->vdp.regs2.TVSTAT;
+        const bool pal = saturn.GetVideoStandard() == ymir::core::config::sys::VideoStandard::PAL;
+        status = static_cast<uint16>((status & ~1u) | (pal ? 1u : 0u));
+        // Compact dumps omit beam timing. The boot template resumes at
+        // BlankingAndSync, not line zero of the active display.
+        auto &regs = state->vdp.regs2;
+        if (chunks.at("VRAM").size() == 0x181135 && !regs.VCNT && !(regs.TVMD & 4)) {
+            const unsigned mode = (regs.TVMD >> 4) & (pal ? 3u : 1u);
+            regs.VCNT = static_cast<uint16>((pal ? 256u : 232u) + 8u * std::min(mode, 2u));
+        }
     }
     state->smpc.rtcTimestamp = o.rtc;
     std::array<bool, 256> seen{};
