@@ -15,6 +15,7 @@
 
 #include <ymir/util/data_ops.hpp>
 
+#include <algorithm>
 #include <cstring>
 #include <sstream>
 
@@ -150,6 +151,11 @@ static void VideoChunk(Archive &ar, VDPSaveState &v, bool timing) {
     if constexpr (reading) {
         if (v.displayFB > 1)
             throw std::runtime_error("Invalid VDP1 framebuffer index");
+        // Compact register dumps can leave read-only MODR blank. Ymir
+        // loads its mirror bits last, which would undo TVMR and FBCR
+        // (notably the 8-bit framebuffer in wide interlaced games).
+        if (!timing && !r.MODR)
+            r.MODR = static_cast<uint16>(0x1000u | (r.TVMR & 15u) | ((r.FBCR & 0x1eu) << 3));
         mapCram();
         r.nextCommandAddress = r.COPR << 3;
         s.displayEnabledLatch = (s.TVMD & 0x8000) != 0;
@@ -259,6 +265,28 @@ void EncodeMachine(ymir::Saturn &saturn, SaveState &s, Chunks &chunks) {
     emit("TIME", [&](auto &ar) { Timing(ar, s); });
 }
 
+// The native Saturn kit stores ordinary subroutine addresses directly in
+// the SCU vector slots. Hardware needs the IPL entry stubs to acknowledge
+// the interrupt, call the subroutine and return from the exception.
+static void RestoreKitVectors(auto &h, const std::array<uint8, 0xa00> &ipl) {
+    if (util::ReadBE<uint32>(&h[0x300]) != 0xe00 || util::ReadBE<uint32>(&h[0x304]) != 0xe04 ||
+        !std::all_of(h.begin() + 0x600, h.begin() + 0xa80, [](uint8 b) { return b == 0; }))
+        return; // Native images and already completed snapshots own this area.
+
+    // Only use a matching IPL layout. The default callback is RTS, NOP.
+    if (util::ReadBE<uint32>(&ipl[0x100]) != 0x06000840 || util::ReadBE<uint32>(&ipl[0x83c]) != 0x000b0009)
+        return;
+    std::copy(ipl.begin() + 0x600, ipl.end(), h.begin() + 0x600);
+    for (size_t offset = 0; offset < 0x200; offset += 4) {
+        const auto handler = util::ReadBE<uint32>(&h[offset]);
+        const bool scu = (offset >= 0x100 && offset < 0x138) || (offset >= 0x140 && offset < 0x180);
+        if (scu)
+            util::WriteBE<uint32>(&h[0xa00 + offset - 0x100], handler ? handler : 0x0600083cu);
+        if (scu || !handler)
+            std::copy_n(ipl.begin() + offset, 4, h.begin() + offset);
+    }
+}
+
 static void Merge(ymir::Saturn &saturn, SaveState &s, const Chunks &chunks, bool tcCall) {
     auto read = [&](const char *tag, auto decode) {
         const auto &bytes = chunks.at(tag);
@@ -275,15 +303,17 @@ static void Merge(ymir::Saturn &saturn, SaveState &s, const Chunks &chunks, bool
         std::memcpy(bank.data(), data.data(), data.size());
     };
     auto &h = s.system.WRAMHigh;
-    std::array<uint8, 512> vectors;
-    std::copy_n(h.begin() + 0x200, vectors.size(), vectors.begin());
+    std::array<uint8, 0xa00> ipl;
+    std::copy_n(h.begin(), ipl.size(), ipl.begin());
     copy("RAM0", s.system.WRAMLow);
     copy("RAM1", h);
     // Retail IPL interrupt handlers consult a writable IMS shadow at 0x348.
     // Keep the IPL service pointers, but restore this word or VDP1 IRQs
     // remain masked even when the SCU itself has been re-enabled.
     const auto ims = util::ReadBE<uint32>(&h[0x348]);
-    std::copy(vectors.begin(), vectors.end(), h.begin() + 0x200);
+    if (tcCall && chunks.at("CPU0").size() == 92)
+        RestoreKitVectors(h, ipl);
+    std::copy_n(ipl.begin() + 0x200, 0x200, h.begin() + 0x200);
     read("CPU0", [&](auto &ar, size_t n) { CpuChunk(ar, s.msh2, n != 92); });
     read("CPU1", [&](auto &ar, size_t n) { CpuChunk(ar, s.ssh2, n != 92); });
     if (tcCall)

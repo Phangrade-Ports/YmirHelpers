@@ -59,7 +59,10 @@ static Options Parse(int argc, char **argv) {
             o.deltas = true;
         } else if (arg == "--qa-draws") {
             o.draws = true;
-        } else if (arg == "--qa-headless") {
+        } else if (arg == "--volume") {
+            if (std::string_view(value()) != "0")
+                throw std::runtime_error("ymir-qa accepts only --volume 0");
+        } else if (arg == "--headless" || arg == "--qa-headless") {
             continue;
         } else if (arg.starts_with('-') || !o.disc.empty()) {
             throw std::runtime_error(fmt::format("Unexpected argument {}", arg));
@@ -88,6 +91,10 @@ static std::string Load(ymir::Saturn &saturn, const Options &options) {
     config.swRenderer.threadedDeinterlacer = false;
     config.audio.threadedSCSP = false;
     config.rtc.mode = ymir::core::config::rtc::Mode::Virtual;
+    // Maximum accuracy: the SH-2 caches are emulated (the console has them), the CD drive reads at
+    // the real 2x speed (the SH-2 clock factor stays at its 100% default).
+    config.system.emulateSH2Cache = true;
+    config.cdblock.readSpeedFactor = 2;
 
     std::vector<uint8> rom(ymir::sys::kIPLSize);
     std::ifstream bios(options.bios, std::ios::binary);
@@ -195,6 +202,8 @@ static void Run(Options options) {
     if (!renderer) {
         throw std::runtime_error("Software renderer initialization failed");
     }
+    // Hardware-faithful scanout: weave interlace and a plain mesh, no host-side enhancements.
+    saturn->VDP.SetEnhancements(ymir::vdp::config::Enhancements{});
     if (!options.discHash.empty() && options.discHash != hash)
         throw std::runtime_error("Snapshot disc header SHA-256 mismatch");
     pads.Load(*saturn, options, chunks);

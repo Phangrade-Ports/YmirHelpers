@@ -76,3 +76,7 @@ The shared specification names the hardware fields but leaves their inner packin
 | MMIO | Slave enabled (u8), clock selector (u32, 0 for 320 or 1 for 352), WRAMH words at offsets 0x250 and 0x26c (u32 each), then v18 SCU including DSP, SMPC, CD interface and CD block with filters, sector buffers and partitions. |
 | TIME | Optional 208-byte scheduler and SH-2 spillover state. Omitting this or the device timing fields can change execution timing and audio sample counts. Use the full forms for exact replay. |
 | YMS0 | Alternative to the hardware chunks. Contains a single Ymir SaveState serialized by cereal PortableBinaryOutputArchive, including its endian and version fields. If present it takes precedence. |
+
+## Accuracy settings
+
+The helper runs the synchronous software VDP1/VDP2, SCSP and SH-2s with SH-2 cache emulation on, the CD drive at its real 2x speed, the SH-2 clock at 100%, weave interlace and plain meshes (no VDP enhancements). Cache emulation moves CPU timing: `cpu_digest` values and the audio sample count differ from captures made without it, while frames and VDP1 draws stay identical on the Saturn Bomberman snapshot. CD block LLE needs the CD block ROM, which the helper does not load.
